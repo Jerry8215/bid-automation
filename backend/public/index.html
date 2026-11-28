@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bid desk</title>
+  <meta name="theme-color" content="#1f8a4c">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="login" class="login" hidden>
+    <form id="login-form">
+      <h1>Bid desk</h1>
+      <label for="admin-token">Admin token</label>
+      <input id="admin-token" type="password" autocomplete="current-password" required>
+      <button class="btn primary" type="submit">Open</button>
+      <p id="login-error" class="bad"></p>
+    </form>
+  </div>
+
+  <div id="app" hidden>
+    <header class="top">
+      <h1>Bid desk</h1>
+      <div class="chips" id="chips"></div>
+      <label class="switch small" title="Show a browser notification when a new draft is ready"><input type="checkbox" id="notify"><span>Alerts</span></label>
+      <button class="btn ghost" id="logout" type="button">Sign out</button>
+    </header>
+
+    <main>
+      <section>
+        <div class="section-head">
+          <h2>Accounts</h2>
+          <form id="add-account" class="inline">
+            <input id="new-name" placeholder="Account name, e.g. Helios" required maxlength="80">
+            <button class="btn" type="submit">Add account</button>
+          </form>
+        </div>
+        <div id="accounts" class="accounts"></div>
+      </section>
+
+      <section>
+        <div class="section-head">
+          <h2>Bids</h2>
+          <div class="inline">
+            <select id="f-account" aria-label="Account"><option value="">All accounts</option></select>
+            <select id="f-status" aria-label="Status">
+              <option value="">All statuses</option>
+              <option value="open">Needs action</option>
+              <option>review</option><option>queued</option><option>approved</option><option>sending</option><option>sent</option>
+              <option>filled</option><option>blocked</option><option>failed</option><option>skipped</option>
+              <option>error</option><option>drafting</option>
+            </select>
+          </div>
+        </div>
+        <table class="bids">
+          <thead><tr><th>When</th><th>Account</th><th>Task</th><th>Budget</th><th>Claude</th><th>Status</th></tr></thead>
+          <tbody id="bids"></tbody>
+        </table>
+        <p id="empty" class="muted" hidden>No bids yet. Turn on bid mode for an account; new tasks from the monitor will appear here.</p>
+      </section>
+    </main>
+  </div>
+
+  <template id="account-tpl">
+    <form class="account card">
+      <div class="acc-head">
+        <input name="name" class="acc-name" aria-label="Account name" maxlength="80">
+        <span class="badge online"></span>
+        <label class="switch"><input type="checkbox" name="bid_mode"><span>Bid mode</span></label>
+        <label class="switch"><input type="checkbox" name="test_mode"><span>Test mode</span></label>
+      </div>
+      <p class="muted stats"></p>
+      <div class="grid">
+        <label>Minimum gap between bids (sec)<input name="gap_sec" type="number" min="30" max="3600"></label>
+      </div>
+      <label>Profile: skills, rates, experience
+        <textarea name="profile" rows="6" placeholder="Full-stack developer, 6 years. React, Node, Laravel, WordPress, Shopify. USD 25/h; small sites from USD 250. Spanish and English."></textarea>
+      </label>
+      <label>Sample proposals that won work (Claude copies this style)
+        <textarea name="samples" rows="8" placeholder="Paste 3-5 past proposals, separated by ---"></textarea>
+      </label>
+      <div class="token">
+        <span>Bidder token</span>
+        <code class="tok"></code>
+        <button type="button" class="btn small" data-act="copy">Copy</button>
+        <button type="button" class="btn small" data-act="rotate">New token</button>
+      </div>
+      <details class="fields" hidden><summary>Last bid form seen by the browser</summary><pre></pre></details>
+      <div class="acc-foot">
+        <span class="saved muted"></span>
+        <button type="button" class="btn ghost danger" data-act="delete">Delete account</button>
+        <button type="submit" class="btn primary">Save</button>
+      </div>
+    </form>
+  </template>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>

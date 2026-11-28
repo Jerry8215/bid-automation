@@ -1,0 +1,104 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #6b7280; --line: #e3e6eb;
+  --green: #1f8a4c; --amber: #b7791f; --red: #c53030; --blue: #2b6cb0;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #14161a; --card: #1d2026; --text: #e6e8eb; --muted: #9aa1ab; --line: #2d323a; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--text); }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 16px; margin: 0; }
+a { color: var(--blue); }
+.muted { color: var(--muted); }
+.bad { color: var(--red); }
+
+.top { display: flex; align-items: center; gap: 16px; padding: 12px 24px; background: var(--card); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; }
+.chip { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); }
+.chip.ok { color: var(--green); border-color: currentColor; }
+.chip.warn { color: var(--amber); border-color: currentColor; }
+.chip.bad { color: var(--red); border-color: currentColor; }
+
+main { max-width: 1200px; margin: 0 auto; padding: 24px; display: grid; gap: 32px; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.inline { display: flex; gap: 8px; }
+
+input, textarea, select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; width: 100%; }
+.inline input, .inline select { width: auto; }
+textarea { resize: vertical; }
+label { display: block; font-weight: 600; font-size: 13px; }
+label > input, label > textarea { margin-top: 4px; font-weight: 400; }
+
+.btn { font: inherit; font-weight: 600; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: inherit; cursor: pointer; }
+.btn.primary { background: var(--green); border-color: var(--green); color: #fff; }
+.btn.ghost { background: transparent; }
+.btn.danger { color: var(--red); }
+.btn.small { padding: 2px 10px; font-size: 12px; }
+.btn:disabled { opacity: .5; cursor: default; }
+
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+.accounts { display: grid; gap: 16px; }
+.account { display: grid; gap: 12px; }
+.acc-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.acc-name { font-size: 16px; font-weight: 700; width: auto; flex: 1; min-width: 160px; }
+.switch { display: flex; align-items: center; gap: 6px; font-weight: 600; cursor: pointer; }
+.switch input { width: auto; }
+.badge { font-size: 12px; padding: 2px 9px; border-radius: 99px; border: 1px solid currentColor; }
+.badge.on { color: var(--green); }
+.badge.off { color: var(--muted); }
+.grid { display: grid; grid-template-columns: 240px; gap: 12px; }
+@media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+.token { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; font-size: 13px; }
+.token code { font-size: 12px; padding: 2px 8px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); user-select: all; }
+.fields pre { font-size: 12px; max-height: 240px; overflow: auto; background: var(--bg); padding: 8px; border-radius: 6px; }
+.acc-foot { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.acc-foot .saved { margin-right: auto; }
+
+table.bids { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.bids th, .bids td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.bids th { font-size: 12px; color: var(--muted); font-weight: 600; }
+.bids tr.row { cursor: pointer; }
+.bids tr.row:hover { background: var(--bg); }
+.bids td.title { max-width: 380px; }
+.bids td.title a { font-weight: 600; text-decoration: none; }
+.bids .detail { font-size: 12px; color: var(--muted); }
+.status { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 99px; white-space: nowrap; border: 1px solid currentColor; }
+.s-review, .s-blocked, .s-failed, .s-error { color: var(--amber); }
+.s-sent { color: var(--green); }
+.s-approved, .s-sending, .s-drafting, .s-queued, .s-filled { color: var(--blue); }
+.s-skipped { color: var(--muted); }
+.editor td { background: var(--bg); }
+.editor .ed { display: grid; gap: 10px; }
+.editor .ed-row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+.editor .ed-row label { width: 140px; }
+.editor .reasons { margin: 0; padding-left: 18px; }
+.editor .err { color: var(--red); margin-left: auto; }
+
+.login { min-height: 100vh; display: grid; place-items: center; }
+.login form { width: 320px; display: grid; gap: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 24px; }
+
+.switch.small { font-size: 12px; }
+
+/* Phones: the bid table becomes a list of cards. */
+@media (max-width: 700px) {
+  .top { padding: 10px 12px; gap: 8px; flex-wrap: wrap; }
+  .top h1 { flex: 1; }
+  .chips { order: 3; flex-basis: 100%; }
+  main { padding: 12px; gap: 20px; }
+  .inline { flex-wrap: wrap; }
+  .grid { grid-template-columns: 1fr; }
+  table.bids, .bids tbody { display: block; border: 0; background: none; }
+  .bids thead { display: none; }
+  .bids tr.row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 8px; }
+  .bids tr.row td { border: 0; padding: 0; }
+  .bids td.title { grid-column: 1 / -1; max-width: none; order: -1; }
+  .bids td.when, .bids td.acc { font-size: 12px; color: var(--muted); }
+  .bids td.st { grid-column: 2; text-align: right; }
+  .bids tr.editor { display: block; margin: -4px 0 12px; }
+  .bids tr.editor td { display: block; padding: 10px; border-radius: 0 0 10px 10px; }
+  .editor .ed-row label { width: calc(50% - 5px); }
+  .editor .ed-row .btn { flex: 1; padding: 10px; }
+  .editor .err { flex-basis: 100%; margin: 0; }
+}

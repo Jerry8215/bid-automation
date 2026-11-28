@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Workana Bid Sender",
+  "version": "1.1.0",
+  "description": "Sends the Workana proposals you approved on the bid dashboard, one at a time, from this logged-in browser.",
+  "minimum_chrome_version": "120",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": ["https://www.workana.com/*"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [
+    { "matches": ["https://www.workana.com/*"], "js": ["content.js"], "run_at": "document_idle" }
+  ],
+  "action": { "default_title": "Workana Bid Sender", "default_popup": "popup.html", "default_icon": { "128": "icon.png" } },
+  "icons": { "128": "icon.png" }
+}
