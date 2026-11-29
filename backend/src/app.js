@@ -7,6 +7,7 @@ import { config } from './config.js';
 import { CAN_SEND, CAN_SKIP, CAN_REDRAFT } from './pipeline.js';
 import { normalizeAnalysis } from './claude.js';
 import { cleanClient, isDate, STAGES } from './clients.js';
+import { CREDIT_EMPTY, isCreditError } from './credit.js';
 import { MAX_TEXT } from './db.js';
 
 const MAX_BODY = 2 * 1024 * 1024;
@@ -70,8 +71,11 @@ function todayOf(url) {
 
 const ONLINE_MS = 90_000;
 
+const noCredit = b => b.status === 'error' && isCreditError(b.detail);
 const bidSummary = b => ({
-  id: b.id, slug: b.slug, account_id: b.account_id, status: b.status, detail: b.detail,
+  id: b.id, slug: b.slug, account_id: b.account_id, status: b.status,
+  // Also tidies up credit errors saved before this text existed.
+  detail: noCredit(b) ? CREDIT_EMPTY : b.detail, no_credit: noCredit(b),
   proposal: b.proposal, amount: b.amount, days: b.days, analysis: b.analysis,
   approved_by: b.approved_by, created_at: b.created_at, updated_at: b.updated_at, finished_at: b.finished_at,
   task: { title: b.task.title, client: b.task.client, url: b.task.url, budget: b.task.budget, isHourly: b.task.isHourly,
@@ -156,7 +160,8 @@ export function createHandler({ db, pipeline, log = console }) {
         stats: url.searchParams.get('sv') === statsVersion ? undefined : await db.dailyStats(dayStart),
         counts: await db.counts(),
         clients: await db.clientCounts({ today: todayOf(url) }),
-        claude: { configured: !!config.anthropicKey, model: config.model },
+        claude: { configured: !!config.anthropicKey, model: config.model, credit_empty: await pipeline.creditEmpty() },
+        failed_drafts: await pipeline.failedDrafts(),
         monitor: {
           last_intake_at: Number(await db.getMeta('last_intake_at')) || null,
           seen_at: Number(await db.getMeta('monitor_seen_at')) || null,
@@ -196,6 +201,15 @@ export function createHandler({ db, pipeline, log = console }) {
     if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/draft$/)) && req.method === 'POST') {
       const r = await pipeline.draftTask(m[1], String((await readJson(req)).account_id || ''));
       return r.error ? send(res, 409, { error: r.error }) : send(res, 200, { bid: bidSummary(await db.bid(r.id)) });
+    }
+
+    if (p === '/api/claude/check' && req.method === 'POST') {
+      const r = await pipeline.resume();
+      return r.error ? send(res, 409, { error: r.error }) : send(res, 200, { ok: true });
+    }
+    if (p === '/api/drafts/retry' && req.method === 'POST') {
+      const r = await pipeline.retryFailed();
+      return r.error ? send(res, 409, { error: r.error }) : send(res, 200, r);
     }
 
     // --- prompt: try it, then keep the result as a draft ---
@@ -250,8 +264,8 @@ export function createHandler({ db, pipeline, log = console }) {
       const body = await readJson(req);
       const r = m[2] === 'approve' ? await pipeline.approve(id, pick(body, ['proposal', 'amount', 'days']))
               : m[2] === 'skip' ? await pipeline.skip(id)
-              : { bid: await pipeline.redraft(id) };
-      if (r.error || !r.bid) return send(res, 409, { error: r.error || 'cannot redraft now' });
+              : await pipeline.redraft(id);
+      if (r.error) return send(res, 409, { error: r.error });
       return send(res, 200, { bid: bidSummary(await db.bid(id)) });
     }
     return send(res, 404, { error: 'not found' });

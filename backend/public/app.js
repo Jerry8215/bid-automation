@@ -1,6 +1,7 @@
 const $ = s => document.querySelector(s);
 const TOKEN_KEY = 'bid-desk-admin-token';
 const ORIGIN = location.origin;
+const BILLING = 'https://platform.claude.com/settings/billing';
 
 let token = localStorage.getItem(TOKEN_KEY) || '';
 let state = null;
@@ -203,8 +204,10 @@ function renderFrame() {
   paint($('#health'), [mon, online, state.accounts.length, state.claude], () => [
     status(mon.text, mon.tone),
     status(state.accounts.length ? `${online} of ${state.accounts.length} browsers online` : 'No accounts yet', online ? 'good' : ''),
-    status(state.claude.configured ? 'Claude key set' : 'Claude key missing', state.claude.configured ? 'good' : 'critical'),
+    !state.claude.configured ? status('Claude key missing', 'critical')
+      : state.claude.credit_empty ? status('Claude credit empty', 'critical') : status('Claude key set', 'good'),
   ]);
+  renderCredit();
 
   for (const [sel, first, each] of [['#b-account', 'All accounts', ''], ['#c-account', 'All accounts', ''],
     ['#t-account', null, 'Draft for '], ['#p-account', null, 'Prompt for ']]) {
@@ -217,6 +220,42 @@ function renderFrame() {
     if ([...box.options].some(o => o.value === cur)) box.value = cur;
   }
 }
+
+/** Shown on every page while drafting is paused, because nothing is drafted until credit is added. */
+function renderCredit() {
+  const waiting = num('queued');
+  paint($('#credit'), [state.claude.credit_empty, waiting], () => {
+    if (!state.claude.credit_empty) return null;
+    const check = el('button', { className: 'btn small', type: 'button', textContent: 'Check again', data: { key: 'check' } });
+    check.addEventListener('click', async () => {
+      check.disabled = true;
+      try { await api('/api/claude/check', { method: 'POST' }); }
+      catch (e) { check.disabled = false; return toast(e.message, true); }
+      toast('Claude is working again. Waiting drafts will start now.');
+      await reload();
+    });
+    return el('div', { className: 'banner credit' },
+      el('div', {}, el('b', { textContent: 'Claude API credit is empty' }),
+        el('p', { className: 'muted', textContent: `Drafting is paused${waiting ? `, with ${plural(waiting, 'draft')} waiting` : ''}. New tasks still come in. After you add credit, press Check again.` })),
+      el('div', { className: 'btns' }, check,
+        el('a', { className: 'btn small primary', href: BILLING, target: '_blank', rel: 'noopener', textContent: 'Open Billing', data: { key: 'billing' } })));
+  });
+  $('#b-retry').hidden = !state.failed_drafts;
+  $('#b-retry').textContent = `Retry failed drafts (${state.failed_drafts})`;
+}
+$('#b-retry').addEventListener('click', async () => {
+  const btn = $('#b-retry');
+  const typed = state.bids.some(b => b.status === 'error' && edits.has(`${b.id}:${b.updated_at}`));
+  if (typed && !confirm('Retry and lose your edits to the failed drafts?')) return;
+  btn.disabled = true;
+  try {
+    const { count } = await api('/api/drafts/retry', { method: 'POST' });
+    toast(`${plural(count, 'draft')} queued again`);
+  } catch (e) {
+    return toast(e.message, true);
+  } finally { btn.disabled = false; }
+  await reload();
+});
 
 function monitorState() {
   const { seen_at: seen, last_intake_at: last } = state.monitor;
@@ -259,7 +298,7 @@ function renderOverview() {
   const queue = num('approved') + num('sending'), drafting = num('queued') + num('drafting');
   const problems = state.bids.filter(b => ['blocked', 'failed', 'error'].includes(b.status)).length;
   const tiles = [
-    ['Needs your OK', num('review'), drafting ? `Claude is drafting ${drafting} more` : 'Drafts waiting for Send or Skip', '#bids', num('review') > 0],
+    ['Needs your OK', num('review'), drafting ? (state.claude.credit_empty ? `${drafting} more waiting for Claude credit` : `Claude is drafting ${drafting} more`) : 'Drafts waiting for Send or Skip', '#bids', num('review') > 0],
     ['Waiting to send', queue, problems ? `${plural(problems, 'problem')} to check` : 'No problems', '#bids'],
     ['Sent today', today.sent, `${week} in the last 7 days`, '#bids'],
     ['New tasks today', today.tasks, state.monitor.last_intake_at ? `Last one ${ago(state.monitor.last_intake_at)}` : 'None received yet', '#tasks'],
@@ -525,7 +564,8 @@ function buildDetail(b, acc) {
       el('h2', { textContent: t.title }),
       el('p', { className: 'muted', textContent: `${budget(t)} · for ${acc?.name || `${b.account_id} (deleted)`} · ${ago(b.created_at)}` })),
     el('div', { className: 'tags' }, [...clientFacts(t), ...(t.skills || []).slice(0, 8)].map(x => el('span', { className: 'tag', textContent: x }))),
-    b.detail ? el('p', { className: `note ${STATUS[b.status]?.[1] === 'serious' ? 'warning' : STATUS[b.status]?.[1] || ''}`, textContent: b.detail }) : null,
+    b.detail ? el('p', { className: `note ${STATUS[b.status]?.[1] === 'serious' ? 'warning' : STATUS[b.status]?.[1] || ''}` }, b.detail,
+      ...(b.no_credit ? [' ', el('a', { href: BILLING, target: '_blank', rel: 'noopener', textContent: 'Open Billing' })] : [])) : null,
     a ? claudeSays(a) : null,
     el('details', { open: b.status === 'review' }, el('summary', { textContent: "Client's description" }), brief),
     el('label', {}, el('span', { className: 'lab' }, 'Proposal', chars), proposal),

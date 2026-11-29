@@ -91,6 +91,8 @@ const CLIENT_COLUMNS = ['account_id', 'name', 'country', 'title', 'url', 'stage'
   'follow_up', 'notes', 'contacted_at'];
 /** A follow-up date that has arrived, unless the client is finished or lost. $n is today, YYYY-MM-DD. */
 const DUE = n => `(follow_up <> '' AND follow_up <= $${n} AND stage NOT IN ('done', 'lost'))`;
+/** $1 is the oldest task time to accept. */
+const RETRYABLE = `b.status = 'error' AND t.received_at >= $1 AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = b.account_id)`;
 const BID_COLUMNS = ['status', 'analysis', 'proposal', 'amount', 'days', 'approved_by', 'detail',
   'draft_tries', 'draft_started_at', 'approved_at', 'claimed_at', 'finished_at'];
 const JSON_COLUMNS = ['analysis'];
@@ -297,6 +299,19 @@ export function createDb(sql, { now = () => Date.now() } = {}) {
          ) RETURNING id`, [t, t - DRAFT_STALE_MS]);
       return r[0]?.id ?? null;
     },
+
+    /** Failed drafts worth trying again: the account still exists and the task is recent enough to bid on. */
+    failedDrafts: async since => (await one(`SELECT COUNT(*) AS n FROM bids b JOIN tasks t ON t.slug = b.slug WHERE ${RETRYABLE}`, [since])).n,
+
+    /** Queue those failed drafts again. Returns how many. */
+    retryFailedDrafts: async since => (await sql.query(
+      `UPDATE bids b SET status = 'queued', detail = NULL, approved_by = NULL, draft_tries = 0, draft_started_at = NULL, updated_at = $2
+       FROM tasks t WHERE t.slug = b.slug AND ${RETRYABLE} RETURNING b.id`, [since, now()])).length,
+
+    /** Drafts that waited until their task was too old to bid on: don't pay for writing them. */
+    skipOldDrafts: since => sql.query(
+      `UPDATE bids b SET status = 'skipped', detail = 'Not drafted: the task got too old while Claude was paused', updated_at = $2
+       FROM tasks t WHERE t.slug = b.slug AND b.status = 'queued' AND t.received_at < $1`, [since, now()]),
 
     // ---------- bidder ----------
 

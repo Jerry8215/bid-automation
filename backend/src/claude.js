@@ -85,6 +85,11 @@ function claude() {
   return client;
 }
 
+/** The smallest possible request. Throws if Claude can't be used, for example with no credit. */
+export async function pingClaude() {
+  await claude().messages.create({ model: config.model, max_tokens: 16, messages: [{ role: 'user', content: 'Say ok' }] });
+}
+
 /** Stable per account, so it is cached across tasks. */
 export function accountBlock(account) {
   const prompt = account.prompt?.trim();

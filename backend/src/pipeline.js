@@ -8,6 +8,8 @@
  * instances: nothing depends on memory surviving between requests.
  */
 
+import { CREDIT_CHECK_MS, CREDIT_EMPTY, isCreditError } from './credit.js';
+
 const SLUG = /^[a-z0-9][a-z0-9-]{2,200}$/i;
 
 /** Accept only what we need from the monitor, with sane types and sizes. */
@@ -37,14 +39,63 @@ export function normalizeTask(j) {
 
 /** Statuses from which a person may press Send / Skip / Redraft. */
 export const CAN_SEND = ['review', 'failed', 'blocked', 'filled', 'error'];
-export const CAN_SKIP = ['review', 'failed', 'blocked', 'filled', 'error', 'approved'];
+export const CAN_SKIP = ['queued', 'review', 'failed', 'blocked', 'filled', 'error', 'approved'];
 export const CAN_REDRAFT = ['error', 'skipped', 'review', 'failed', 'blocked', 'filled'];
 
 /**
  * @param analyze  (task, account) => analysis   (claude.js, or a fake in tests)
+ * @param ping     a tiny Claude call that throws when Claude can't be used
  * @param defer    keeps background work alive after the response (Vercel waitUntil)
  */
-export function createPipeline({ db, analyze, config, defer = p => p, log = console }) {
+export function createPipeline({ db, analyze, ping = async () => {}, config, defer = p => p, log = console }) {
+  // ---------- Claude credit ----------
+  // With no credit every call fails, so drafting pauses: new drafts wait in the queue
+  // instead of each becoming an error. Kept in Postgres, so every function instance sees it.
+
+  const oldestTask = () => Date.now() - config.maxTaskAgeHours * 3600_000;
+  const creditEmpty = async () => Number(await db.getMeta('credit_empty_at')) > 0;
+
+  async function pauseDrafting() {
+    await db.setMeta('credit_checked_at', Date.now());
+    await db.setMeta('credit_empty_at', Date.now());
+  }
+
+  async function resumeDrafting() {
+    await db.skipOldDrafts(oldestTask());   // before un-pausing, so none of these is drafted
+    await db.setMeta('credit_empty_at', 0);
+  }
+
+  /** If drafting is paused, see whether credit is back. Returns { error } while Claude can't be used. */
+  async function checkCredit() {
+    if (!(await creditEmpty())) return {};
+    await db.setMeta('credit_checked_at', Date.now());
+    try {
+      await ping();
+    } catch (e) {
+      return { error: isCreditError(e) ? CREDIT_EMPTY : `Could not check Claude: ${String(e.message).slice(0, 300)}` };
+    }
+    await resumeDrafting();
+    return {};
+  }
+
+  /** "Check again" pressed. */
+  async function resume() {
+    const r = await checkCredit();
+    if (!r.error) kick();
+    return r;
+  }
+
+  const failedDrafts = () => db.failedDrafts(oldestTask());
+
+  /** "Retry failed drafts" pressed. With no credit, nothing changes. */
+  async function retryFailed() {
+    const r = await checkCredit();
+    if (r.error) return r;
+    const count = await db.retryFailedDrafts(oldestTask());
+    kick();
+    return { count };
+  }
+
   // ---------- intake ----------
 
   async function intake(jobs) {
@@ -66,6 +117,8 @@ export function createPipeline({ db, analyze, config, defer = p => p, log = cons
   async function draftTask(slug, accountId) {
     if (!(await db.task(slug))) return { error: 'No such task' };
     if (!(await db.account(accountId))) return { error: 'No such account' };
+    const credit = await checkCredit();
+    if (credit.error) return credit;
     const id = await db.createBid(slug, accountId);
     if (!id) return { error: 'This account already has a bid for this task' };
     kick();
@@ -81,12 +134,23 @@ export function createPipeline({ db, analyze, config, defer = p => p, log = cons
     if (!account) return { error: 'No such account' };
     const task = post ? { pasted: true, description: post } : await db.task(slug);
     if (!task) return { error: 'No such task' };
+    let result;
     try {
-      return { result: await analyze(task, { ...account, prompt }) };
+      result = await analyze(task, { ...account, prompt });
     } catch (e) {
       log.error('[try]', e.message);
+      if (isCreditError(e)) {
+        await pauseDrafting();
+        return { error: CREDIT_EMPTY };
+      }
       return { error: `Claude could not write this: ${String(e.message).slice(0, 300)}` };
     }
+    // It worked, so there is credit again.
+    if (await creditEmpty()) {
+      await resumeDrafting();
+      kick();
+    }
+    return { result };
   }
 
   /** Keep a tried result as this account's draft. It still waits in review for Send. */
@@ -116,7 +180,7 @@ export function createPipeline({ db, analyze, config, defer = p => p, log = cons
     if (draining) return draining;
     const until = Date.now() + budgetMs;
     const worker = async () => {
-      while (Date.now() < until) {
+      while (Date.now() < until && !(await creditEmpty())) {
         const id = await db.claimDraft();
         if (!id) return;
         await draft(id);
@@ -133,7 +197,10 @@ export function createPipeline({ db, analyze, config, defer = p => p, log = cons
 
   /** Called on polls: picks up queued or cut-off drafts if nothing is drafting here. */
   async function kickIfWaiting() {
-    if (!draining && await db.draftsWaiting()) kick();
+    if (draining || !(await db.draftsWaiting())) return;
+    if (!(await creditEmpty())) return kick();
+    if (Date.now() - Number(await db.getMeta('credit_checked_at')) < CREDIT_CHECK_MS) return;
+    defer(checkCredit().then(r => (r.error ? null : drain())).catch(e => log.error('[credit]', e.message)));
   }
 
   async function draft(id) {
@@ -152,15 +219,21 @@ export function createPipeline({ db, analyze, config, defer = p => p, log = cons
       });
     } catch (e) {
       log.error(`[draft] bid ${id}:`, e.message);
-      await db.transition(id, ['drafting'], { status: 'error', detail: String(e.message).slice(0, 500) });
+      const noCredit = isCreditError(e);
+      if (noCredit) await pauseDrafting();
+      await db.transition(id, ['drafting'], { status: 'error', detail: noCredit ? CREDIT_EMPTY : String(e.message).slice(0, 500) });
     }
   }
 
+  /** Checks credit first, so with none the bid and any text in it stay as they are. */
   async function redraft(id) {
+    const credit = await checkCredit();
+    if (credit.error) return credit;
     const bid = await db.transition(id, CAN_REDRAFT,
       { status: 'queued', detail: null, approved_by: null, draft_tries: 0, draft_started_at: null });
-    if (bid) kick();
-    return bid;
+    if (!bid) return { error: 'cannot redraft now' };
+    kick();
+    return { bid };
   }
 
   // ---------- decisions (dashboard) ----------
@@ -212,5 +285,8 @@ export function createPipeline({ db, analyze, config, defer = p => p, log = cons
     return { bid };
   }
 
-  return { intake, draftTask, tryPrompt, useResult, drain, kick, kickIfWaiting, redraft, approve, skip, claim, report, isDraining: () => !!draining };
+  return {
+    intake, draftTask, tryPrompt, useResult, drain, kick, kickIfWaiting, redraft, approve, skip, claim, report,
+    creditEmpty, resume, failedDrafts, retryFailed, isDraining: () => !!draining,
+  };
 }

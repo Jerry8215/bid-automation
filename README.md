@@ -144,6 +144,14 @@ carefully. If a field is missed, send me the **Last bid form seen** list.
   proposal, budget and timeline, then **Send**, **Skip** or **Redraft**. New drafts also show
   why Claude chose the price, and the steps behind the timeline. Skipped bids stay under the
   **Skipped** tab.
+- **No Claude credit**: the Claude API is prepaid and separate from a Claude Pro or Max plan.
+  When credit runs out, a red banner links to Billing and drafting pauses. New tasks still come
+  in, and their drafts wait. After adding credit, press **Check again**. While drafts are waiting
+  and the dashboard or a bidder is open, the system also checks by itself, at most about every
+  10 minutes. Each check is one tiny Claude request. Waiting drafts whose task is older than
+  `MAX_TASK_AGE_HOURS` are skipped, not drafted.
+- **Retry failed drafts** (on **Bids**) queues every failed draft again, for any reason, unless
+  its task is too old or its account was deleted.
 - **Clients**: each sent bid adds a client record with its project, proposal, price and
   timeline (test bids don't). Set its stage (Contacted, Replied, In talks, Won, Finished or
   Lost), and add notes and a follow-up date. The menu shows how many follow-ups are due.
@@ -174,7 +182,7 @@ carefully. If a field is missed, send me the **Last bid form seen** list.
 | blocked | Cloudflare / captcha / login - open the tab |
 | failed | could not finish - the reason is shown |
 | skipped | Claude or a person skipped it |
-| error | drafting failed (API key, network) - **Redraft** |
+| error | drafting failed (API key, credit, network) - **Redraft**, or **Retry failed drafts** |
 
 ## How it runs on Vercel
 

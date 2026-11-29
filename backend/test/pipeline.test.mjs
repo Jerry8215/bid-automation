@@ -23,7 +23,7 @@ const JOB = (slug, extra = {}) => ({
 });
 
 /** Fresh in-memory Postgres per test. `deferred` collects background drafting so tests can await it. */
-async function setup({ verdict = 'bid', analyze } = {}) {
+async function setup({ verdict = 'bid', analyze, ping } = {}) {
   const sql = await localAdapter();
   const db = createDb(sql);
   await db.init();
@@ -36,7 +36,7 @@ async function setup({ verdict = 'bid', analyze } = {}) {
       proposal: verdict === 'skip' ? '' : 'Hola Ana, ...', amount: 300, delivery_days: 7,
     });
   };
-  const pipeline = createPipeline({ db, analyze, config: cfg, log: quiet, defer: p => deferred.push(p) });
+  const pipeline = createPipeline({ db, analyze, ping, config: cfg, log: quiet, defer: p => deferred.push(p) });
   const settle = async () => { while (deferred.length) await deferred.shift(); };
   const acc = async (patch = {}) => db.updateAccount((await db.createAccount('Me')).id, patch);
   return { sql, db, pipeline, settle, calls, acc };
@@ -166,9 +166,126 @@ test('Claude errors are recorded; Redraft queues it again', async () => {
   assert.equal(b.status, 'error');
   assert.match(b.detail, /overloaded/);
   fail = false;
-  assert.equal((await pipeline.redraft(b.id)).status, 'queued');
+  assert.equal((await pipeline.redraft(b.id)).bid.status, 'queued');
   await settle();
   assert.equal((await db.bid(b.id)).status, 'review');
+});
+
+/** Claude with no credit until `s.credit` is set, as Anthropic reports it. */
+async function noCredit() {
+  const s = { credit: false, analyzed: 0, pings: 0 };
+  const need = () => {
+    if (!s.credit) throw Object.assign(new Error('400 {"error":{"message":"Your credit balance is too low to access the Anthropic API."}}'), { status: 400 });
+  };
+  return Object.assign(s, await setup({
+    ping: async () => { s.pings++; need(); },
+    analyze: async () => {
+      s.analyzed++; need();
+      return normalizeAnalysis({ verdict: 'bid', client_risk: 'low', proposal: 'Hi', amount: 50, delivery_days: 2 });
+    },
+  }));
+}
+
+test('no credit: drafting pauses, new drafts wait, and a retry runs them all', async () => {
+  const s = await noCredit();
+  const { db, pipeline, settle } = s;
+  await s.acc({ bid_mode: true });
+  await pipeline.intake([JOB('broke-a')]);
+  await settle();
+  const [a] = await db.recentBids();
+  assert.equal(a.status, 'error');
+  assert.match(a.detail, /^Claude API credit is empty/);
+  assert.equal(await pipeline.creditEmpty(), true);
+
+  await pipeline.intake([JOB('broke-b'), JOB('broke-c')]);
+  await settle();
+  assert.equal(s.analyzed, 1, 'no more failing calls');
+  assert.deepEqual(await db.counts(), { error: 1, queued: 2 });
+
+  // With still no credit, nothing a person presses changes a bid.
+  for (const r of [await pipeline.redraft(a.id), await pipeline.retryFailed(), await pipeline.resume()]) assert.match(r.error, /credit is empty/);
+  await db.addTask(normalizeTask(JOB('by-hand')));
+  assert.match((await pipeline.draftTask('by-hand', a.account_id)).error, /credit is empty/);
+  assert.deepEqual(await db.counts(), { error: 1, queued: 2 });
+
+  // A waiting draft can be skipped.
+  const c = await db.bidFor('broke-c', a.account_id);
+  assert.equal((await pipeline.skip(c.id)).bid.status, 'skipped');
+
+  s.credit = true;
+  assert.equal(await pipeline.failedDrafts(), 1);
+  assert.deepEqual(await pipeline.retryFailed(), { count: 1 });
+  await settle();
+  assert.equal(await pipeline.creditEmpty(), false);
+  assert.deepEqual(await db.counts(), { review: 2, skipped: 1 });
+});
+
+test('no credit: polls check at most every 10 minutes, and old tasks are not drafted', async () => {
+  const s = await noCredit();
+  const { db, sql, pipeline, settle } = s;
+  await s.acc({ bid_mode: true });
+  await pipeline.intake([JOB('first')]);
+  await settle();
+  await pipeline.intake([JOB('fresh'), JOB('stale')]);
+  await settle();
+  await sql.query('UPDATE tasks SET received_at = $1 WHERE slug = ANY($2::text[])', [Date.now() - 25 * 3600_000, ['stale', 'first']]);
+  s.credit = true;
+
+  await pipeline.kickIfWaiting();
+  await settle();
+  assert.equal(s.pings, 0, 'too soon to check');
+
+  await db.setMeta('credit_checked_at', Date.now() - 11 * 60_000);
+  await pipeline.kickIfWaiting();
+  await settle();
+  assert.equal(s.pings, 1);
+  assert.equal(await pipeline.creditEmpty(), false);
+  assert.equal(await pipeline.failedDrafts(), 0, 'the failed one is now too old to retry');
+  assert.deepEqual(await db.counts(), { error: 1, review: 1, skipped: 1 });
+  assert.equal((await db.recentBids()).find(b => b.slug === 'stale').status, 'skipped');
+});
+
+test('no credit: a prompt try pauses drafting, and one that works starts it again', async () => {
+  const s = await noCredit();
+  const acc = await s.acc({ bid_mode: true });
+  assert.match((await s.pipeline.tryPrompt({ accountId: acc.id, post: 'x' })).error, /^Claude API credit is empty/);
+  await s.pipeline.intake([JOB('waits')]);
+  await s.settle();
+  assert.deepEqual(await s.db.counts(), { queued: 1 });
+  s.credit = true;
+  assert.ok((await s.pipeline.tryPrompt({ accountId: acc.id, post: 'x' })).result);
+  await s.settle();
+  assert.deepEqual(await s.db.counts(), { review: 1 });
+});
+
+test('HTTP: credit state, check, retry, and old raw credit errors are tidied', async () => {
+  const s = await noCredit();
+  const acc = await s.acc();
+  await s.db.addTask(normalizeTask(JOB('raw-error')));
+  const id = await s.db.createBid('raw-error', acc.id, 'error');
+  await s.db.updateBid(id, { detail: '400 {"message":"Your credit balance is too low to access the Anthropic API."}' });
+  const server = http.createServer(createHandler({ db: s.db, pipeline: s.pipeline, log: quiet }));
+  await new Promise(r => server.listen(0, r));
+  const call = (p, method = 'GET', t = process.env.ADMIN_TOKEN) =>
+    fetch(`http://127.0.0.1:${server.address().port}${p}`, { method, headers: { Authorization: `Bearer ${t}` } });
+  try {
+    for (const p of ['/api/claude/check', '/api/drafts/retry']) assert.equal((await call(p, 'POST', 'wrong')).status, 401);
+    let st = await (await call('/api/state')).json();
+    assert.equal(st.claude.credit_empty, false);
+    assert.equal(st.failed_drafts, 1);
+    assert.match(st.bids[0].detail, /^Claude API credit is empty/);
+    assert.equal(st.bids[0].no_credit, true);
+
+    assert.deepEqual(await (await call('/api/drafts/retry', 'POST')).json(), { count: 1 });
+    await s.settle();
+    st = await (await call('/api/state')).json();
+    assert.equal(st.claude.credit_empty, true);
+    assert.equal((await call('/api/claude/check', 'POST')).status, 409);
+    s.credit = true;
+    assert.equal((await call('/api/claude/check', 'POST')).status, 200);
+    assert.equal((await (await call('/api/state')).json()).claude.credit_empty, false);
+    await s.settle();
+  } finally { server.close(); }
 });
 
 test('a draft cut off by a function timeout is picked up again, then given up', async () => {

@@ -110,6 +110,9 @@ main { padding: 28px 32px 48px; width: 100%; max-width: 1360px; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; }
 .filters input, .filters select { width: auto; min-width: 170px; }
 .banner { margin-bottom: 16px; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--critical); background: var(--card); }
+.credit { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border-left-width: 4px; }
+.credit p { margin: 2px 0 0; }
+.note a { color: inherit; font-weight: 600; }
 
 /* ---------- overview ---------- */
 #checklist:empty { display: none; }

@@ -61,6 +61,7 @@
 
     <main id="main">
       <p id="offline" class="banner" role="status" hidden></p>
+      <div id="credit" role="status"></div>
 
       <section id="v-overview" class="view" hidden>
         <header class="head"><div><h1>Overview</h1><p id="today" class="muted"></p></div></header>
@@ -78,6 +79,7 @@
         <header class="head">
           <div><h1>Bids</h1><p class="muted">Nothing is sent until you press Send.</p></div>
           <div class="filters">
+            <button id="b-retry" class="btn" type="button" hidden></button>
             <input id="b-search" type="search" placeholder="Search tasks" aria-label="Search bids">
             <select id="b-account" aria-label="Account"></select>
           </div>

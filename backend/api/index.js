@@ -9,7 +9,7 @@ import { pgAdapter } from '../src/sql.js';
 import { createDb } from '../src/db.js';
 import { createPipeline } from '../src/pipeline.js';
 import { createHandler } from '../src/app.js';
-import { analyzeTask } from '../src/claude.js';
+import { analyzeTask, pingClaude } from '../src/claude.js';
 
 let handler;
 
@@ -18,7 +18,7 @@ function build() {
   if (!config.databaseUrl) throw new Error('No database: set DATABASE_URL, or connect Supabase in the Vercel project Storage tab');
   const db = createDb(pgAdapter(config.databaseUrl));
   // waitUntil keeps the function running after the response, so Claude can draft in the background.
-  const pipeline = createPipeline({ db, analyze: analyzeTask, config, defer: p => waitUntil(p) });
+  const pipeline = createPipeline({ db, analyze: analyzeTask, ping: pingClaude, config, defer: p => waitUntil(p) });
   return createHandler({ db, pipeline });
 }
 

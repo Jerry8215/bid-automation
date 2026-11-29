@@ -11,7 +11,7 @@ import { pgAdapter } from '../src/sql.js';
 import { createDb } from '../src/db.js';
 import { createPipeline } from '../src/pipeline.js';
 import { createHandler } from '../src/app.js';
-import { analyzeTask } from '../src/claude.js';
+import { analyzeTask, pingClaude } from '../src/claude.js';
 
 const PUBLIC = path.join(ROOT, 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
@@ -35,7 +35,7 @@ if (config.databaseUrl) {
 
 const db = createDb(sql);
 await db.init();
-const pipeline = createPipeline({ db, analyze: analyzeTask, config });
+const pipeline = createPipeline({ db, analyze: analyzeTask, ping: pingClaude, config });
 const api = createHandler({ db, pipeline });
 
 export function serveStatic(req, res, pathname) {
