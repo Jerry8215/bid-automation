@@ -7,6 +7,8 @@
   :root { --bg: #14161a; --card: #1d2026; --text: #e6e8eb; --muted: #9aa1ab; --line: #2d323a; }
 }
 * { box-sizing: border-box; }
+/* Without this, any rule that sets display (e.g. .login) beats the hidden attribute. */
+[hidden] { display: none !important; }
 body { margin: 0; font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--text); }
 h1 { font-size: 18px; margin: 0; }
 h2 { font-size: 16px; margin: 0; }

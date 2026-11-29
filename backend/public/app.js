@@ -37,8 +37,15 @@ $('#login-form').addEventListener('submit', async e => {
 $('#logout').addEventListener('click', () => { localStorage.removeItem(TOKEN_KEY); token = ''; showLogin(); });
 
 async function start() {
-  try { await refresh(true); } catch { return; }
+  try {
+    await refresh(true);
+  } catch (e) {
+    // A 401 has already shown its own message; anything else must not fail silently.
+    if (e.message !== 'unauthorized') showLogin(`Could not open the dashboard: ${e.message}`);
+    return;
+  }
   $('#login').hidden = true;
+  $('#login-error').textContent = '';
   $('#app').hidden = false;
 }
 
