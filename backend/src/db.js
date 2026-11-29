@@ -33,11 +33,13 @@ const SCHEMA = `
     updated_at    BIGINT NOT NULL DEFAULT 0
   );
   ALTER TABLE accounts ADD COLUMN IF NOT EXISTS updated_at BIGINT NOT NULL DEFAULT 0;
+  ALTER TABLE accounts ADD COLUMN IF NOT EXISTS prompt TEXT NOT NULL DEFAULT '';
   CREATE TABLE IF NOT EXISTS tasks (
     slug        TEXT PRIMARY KEY,
     data        JSONB NOT NULL,
     received_at BIGINT NOT NULL
   );
+  CREATE INDEX IF NOT EXISTS tasks_received ON tasks (received_at);
   CREATE TABLE IF NOT EXISTS bids (
     id               SERIAL PRIMARY KEY,
     slug             TEXT NOT NULL REFERENCES tasks (slug),
@@ -61,10 +63,34 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS bids_account_status ON bids (account_id, status, approved_at);
   CREATE INDEX IF NOT EXISTS bids_status ON bids (status);
   CREATE INDEX IF NOT EXISTS bids_updated ON bids (updated_at);
+  CREATE TABLE IF NOT EXISTS clients (
+    id           SERIAL PRIMARY KEY,
+    bid_id       INTEGER UNIQUE,
+    account_id   TEXT NOT NULL DEFAULT '',
+    name         TEXT NOT NULL DEFAULT '',
+    country      TEXT NOT NULL DEFAULT '',
+    title        TEXT NOT NULL DEFAULT '',
+    url          TEXT NOT NULL DEFAULT '',
+    stage        TEXT NOT NULL DEFAULT 'contacted',
+    price        DOUBLE PRECISION,
+    days         INTEGER,
+    is_hourly    BOOLEAN NOT NULL DEFAULT FALSE,
+    follow_up    TEXT NOT NULL DEFAULT '',
+    notes        TEXT NOT NULL DEFAULT '',
+    contacted_at BIGINT NOT NULL,
+    updated_at   BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS clients_contacted ON clients (contacted_at);
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 `;
 
-const ACCOUNT_EDITABLE = ['name', 'profile', 'samples', 'bid_mode', 'test_mode', 'gap_sec'];
+const ACCOUNT_EDITABLE = ['name', 'profile', 'samples', 'prompt', 'bid_mode', 'test_mode', 'gap_sec'];
+/** Longest profile, samples or prompt. */
+export const MAX_TEXT = 20_000;
+const CLIENT_COLUMNS = ['account_id', 'name', 'country', 'title', 'url', 'stage', 'price', 'days', 'is_hourly',
+  'follow_up', 'notes', 'contacted_at'];
+/** A follow-up date that has arrived, unless the client is finished or lost. $n is today, YYYY-MM-DD. */
+const DUE = n => `(follow_up <> '' AND follow_up <= $${n} AND stage NOT IN ('done', 'lost'))`;
 const BID_COLUMNS = ['status', 'analysis', 'proposal', 'amount', 'days', 'approved_by', 'detail',
   'draft_tries', 'draft_started_at', 'approved_at', 'claimed_at', 'finished_at'];
 const JSON_COLUMNS = ['analysis'];
@@ -74,6 +100,8 @@ export const newToken = () => crypto.randomBytes(24).toString('base64url');
 /** A drafting bid with no result after this long was cut off (function timeout) and is retried. */
 export const DRAFT_STALE_MS = 6 * 60_000;
 export const MAX_DRAFT_TRIES = 3;
+
+const DAY_MS = 86_400_000;
 
 /**
  * @param sql an adapter from sql.js / sql-local.js
@@ -93,9 +121,9 @@ export function createDb(sql, { now = () => Date.now() } = {}) {
     init() {
       ready ??= sql.exec(SCHEMA).catch(async e => {
         // Two cold starts creating the same table at once: the loser just retries.
-        if (!/already exists|duplicate key/i.test(e.message)) { ready = null; throw e; }
+        if (!/already exists|duplicate key/i.test(e.message)) throw e;
         await sql.exec(SCHEMA);
-      });
+      }).then(() => api.syncClients()).catch(e => { ready = null; throw e; });
       return ready;
     },
 
@@ -133,7 +161,7 @@ export function createDb(sql, { now = () => Date.now() } = {}) {
         let v = patch[k];
         if (k === 'bid_mode' || k === 'test_mode') v = !!v;
         else if (k === 'gap_sec') v = Math.min(3600, Math.max(30, Math.round(Number(v) || 60)));
-        else v = String(v ?? '').slice(0, k === 'name' ? 80 : 20000);
+        else v = String(v ?? '').slice(0, k === 'name' ? 80 : MAX_TEXT);
         vals.push(v);
         sets.push(`${k} = $${vals.length}`);
       }
@@ -156,8 +184,11 @@ export function createDb(sql, { now = () => Date.now() } = {}) {
     async versions() {
       const r = await one(`SELECT
         (SELECT COALESCE(MAX(updated_at), 0) || '-' || COUNT(*) FROM bids) AS bids,
-        (SELECT COALESCE(MAX(updated_at), 0) || '-' || COUNT(*) FROM accounts) AS accounts`);
-      return { bids: String(r.bids), accounts: String(r.accounts) };
+        (SELECT COALESCE(MAX(updated_at), 0) || '-' || COUNT(*) FROM accounts) AS accounts,
+        (SELECT COALESCE(MAX(received_at), 0) || '-' || COUNT(*) FROM tasks)
+          || '-' || (SELECT COALESCE(MAX(id), 0) FROM bids) AS tasks,
+        (SELECT COALESCE(MAX(updated_at), 0) || '-' || COUNT(*) FROM clients) AS clients`);
+      return { bids: String(r.bids), accounts: String(r.accounts), tasks: String(r.tasks), clients: String(r.clients) };
     },
 
     // ---------- tasks ----------
@@ -173,6 +204,28 @@ export function createDb(sql, { now = () => Date.now() } = {}) {
       return r ? { ...r.data, received_at: r.received_at } : null;
     },
 
+    /** Newest tasks without the long description, and which accounts already have a bid for each. */
+    recentTasks: (limit = 100) => sql.query(
+      `SELECT t.slug, t.received_at, t.data - 'description' AS data,
+         (SELECT COALESCE(jsonb_agg(b.account_id), '[]'::jsonb) FROM bids b WHERE b.slug = t.slug) AS bid_accounts
+       FROM tasks t ORDER BY t.received_at DESC, t.slug LIMIT $1`, [limit]),
+
+    /**
+     * Tasks found and bids sent per day, oldest first. `dayStart` is the viewer's
+     * midnight today; a day is 24 h back from there.
+     */
+    async dailyStats(dayStart, days = 14) {
+      const end = dayStart + DAY_MS, from = end - days * DAY_MS;
+      const perDay = (table, col, where = 'TRUE') => sql.query(
+        `SELECT ((${col} - $1::bigint) / ${DAY_MS})::int AS d, COUNT(*) AS n FROM ${table}
+         WHERE ${where} AND ${col} >= $1::bigint AND ${col} < $2::bigint GROUP BY 1`, [from, end]);
+      const [tasks, sent] = [await perDay('tasks', 'received_at'), await perDay('bids', 'finished_at', `status = 'sent'`)];
+      const out = Array.from({ length: days }, (_, i) => ({ day: from + i * DAY_MS, tasks: 0, sent: 0 }));
+      for (const r of tasks) out[r.d].tasks = r.n;
+      for (const r of sent) out[r.d].sent = r.n;
+      return out;
+    },
+
     // ---------- bids ----------
     async createBid(slug, accountId, status = 'queued') {
       const t = now();
@@ -183,6 +236,8 @@ export function createDb(sql, { now = () => Date.now() } = {}) {
     },
 
     bid: id => one(`${BID_SELECT(true)} WHERE b.id = $1`, [id]),
+
+    bidFor: (slug, accountId) => one('SELECT id, status FROM bids WHERE slug = $1 AND account_id = $2', [slug, accountId]),
 
     async updateBid(id, patch) {
       const { sets, vals } = bidSets(patch, now());
@@ -200,11 +255,15 @@ export function createDb(sql, { now = () => Date.now() } = {}) {
       return r.length ? api.bid(id) : null;
     },
 
-    recentBids: (limit = 150) => sql.query(`${BID_SELECT(false)} ORDER BY b.id DESC LIMIT $1`, [limit]),
+    /** The newest bids, plus every older one still in progress, so a waiting draft never drops off the list. */
+    recentBids: (limit = 150) => sql.query(
+      `${BID_SELECT(false)}
+       WHERE b.status = ANY($2::text[]) OR b.id IN (SELECT id FROM bids ORDER BY id DESC LIMIT $1)
+       ORDER BY b.id DESC`, [limit, ['review', 'queued', 'drafting', 'approved', 'sending']]),
 
+    /** How many bids are in each status. */
     async counts() {
-      const rows = await sql.query(`SELECT status, COUNT(*) AS n FROM bids WHERE status = ANY($1::text[]) GROUP BY status`,
-        [['queued', 'drafting', 'review']]);
+      const rows = await sql.query('SELECT status, COUNT(*) AS n FROM bids GROUP BY status');
       return Object.fromEntries(rows.map(r => [r.status, r.n]));
     },
 
@@ -278,11 +337,91 @@ export function createDb(sql, { now = () => Date.now() } = {}) {
       return { bid: out.id ? await api.bid(out.id) : null, timedOut: out.changed, waitMs: out.waitMs };
     },
 
+    // ---------- clients ----------
+
+    /** One client record per sent bid. Adds the missing ones, so it is safe to run again. */
+    syncClients: () => sql.query(
+      `INSERT INTO clients (bid_id, account_id, name, country, title, url, price, days, is_hourly, contacted_at, updated_at)
+       SELECT b.id, b.account_id, COALESCE(t.data->>'client', ''), COALESCE(t.data->>'countryName', ''),
+         COALESCE(t.data->>'title', b.slug), COALESCE(t.data->>'url', ''), b.amount, b.days,
+         COALESCE(t.data->>'isHourly', '') = 'true', COALESCE(b.finished_at, b.updated_at), $1::bigint
+       FROM bids b JOIN tasks t ON t.slug = b.slug
+       WHERE b.status = 'sent' AND NOT EXISTS (SELECT 1 FROM clients c WHERE c.bid_id = b.id)
+       ON CONFLICT (bid_id) DO NOTHING`, [now()]),
+
+    /** One page of clients without their notes. `stage` can also be 'due'. */
+    listClients({ q = '', account = '', stage = '', today, limit = 100 }) {
+      const { where, vals } = clientFilter(q, account);
+      let order = 'contacted_at DESC, id DESC';
+      if (stage === 'due') {
+        vals.push(today);
+        where.push(DUE(vals.length));
+        order = 'follow_up, id';
+      } else if (stage) {
+        vals.push(stage);
+        where.push(`stage = $${vals.length}`);
+      }
+      vals.push(limit);
+      return sql.query(
+        `SELECT id, bid_id, account_id, name, country, title, stage, follow_up, contacted_at, updated_at
+         FROM clients WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT $${vals.length}`, vals);
+    },
+
+    /** How many clients are in each stage, plus `due` and `all`. */
+    async clientCounts({ q = '', account = '', today }) {
+      const { where, vals } = clientFilter(q, account);
+      vals.push(today);
+      const rows = await sql.query(
+        `SELECT stage, COUNT(*) AS n, COUNT(*) FILTER (WHERE ${DUE(vals.length)}) AS due
+         FROM clients WHERE ${where.join(' AND ')} GROUP BY stage ORDER BY stage`, vals);
+      const out = { all: 0, due: 0 };
+      for (const r of rows) { out[r.stage] = r.n; out.all += r.n; out.due += r.due; }
+      return out;
+    },
+
+    /** Everything about one client, with the proposal that was sent. */
+    client: id => one('SELECT c.*, b.proposal FROM clients c LEFT JOIN bids b ON b.id = c.bid_id WHERE c.id = $1', [id]),
+
+    async createClient(data) {
+      const row = { contacted_at: now(), ...data, updated_at: now() };
+      const cols = [...CLIENT_COLUMNS, 'updated_at'].filter(k => row[k] !== undefined);
+      const r = await sql.query(
+        `INSERT INTO clients (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING id`,
+        cols.map(k => row[k]));
+      return api.client(r[0].id);
+    },
+
+    async updateClient(id, patch) {
+      const cols = CLIENT_COLUMNS.filter(k => patch[k] !== undefined);
+      if (cols.length) {
+        await sql.query(
+          `UPDATE clients SET ${cols.map((k, i) => `${k} = $${i + 1}`).join(', ')}, updated_at = $${cols.length + 1}
+           WHERE id = $${cols.length + 2}`, [...cols.map(k => patch[k]), now(), id]);
+      }
+      return api.client(id);
+    },
+
+    /** Only clients added by hand: a sent bid's record would come straight back. */
+    deleteClient: async id => (await sql.query('DELETE FROM clients WHERE id = $1 AND bid_id IS NULL RETURNING id', [id])).length > 0,
+
     // ---------- meta ----------
     getMeta: async k => (await one('SELECT value FROM meta WHERE key = $1', [k]))?.value ?? null,
     setMeta: (k, v) => sql.query('INSERT INTO meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [k, String(v)]),
   };
   return api;
+}
+
+function clientFilter(q, account) {
+  const where = ['TRUE'], vals = [];
+  if (q) {
+    vals.push(q);
+    where.push(`strpos(lower(concat_ws(' ', name, title, country, notes)), lower($${vals.length})) > 0`);
+  }
+  if (account) {
+    vals.push(account);
+    where.push(`account_id = $${vals.length}`);
+  }
+  return { where, vals };
 }
 
 function bidSets(patch, t) {

@@ -81,8 +81,21 @@ Vercel gives you HTTPS, so partners connect securely from anywhere.
 
 For each account (yours and partners'):
 
-- **Add account**, then write the **Profile** (skills, rates, languages) and paste 3-5
-  **sample proposals** that won work, separated by `---`. Claude copies that style.
+- **Add account**, then press **Edit prompt** and write its prompt: who you are, which tasks
+  to take, how to write, and how to set the price and timeline. **Insert example** gives you
+  a starting point. Put your real skills and rates in it, because Claude may not invent any.
+- **Try prompt** runs it on a real task, or on a client's post you paste, and shows the
+  proposal, budget and timeline. It works before you save and sends nothing. Each try is one
+  Claude call. If you agree with a result for a listed task, **Use as draft** puts it under
+  **Bids**, where you press **Send**.
+- **Save prompt**. New drafts then use it. Press **Redraft** to use it on an existing draft.
+- Optional: a **Profile**, and 3-5 **sample proposals** that won work, separated by `---`.
+- The prompt replaces the default rules for choosing tasks, writing, pricing and timelines.
+  It can't turn off the fixed ones: no contact details, no invented experience, and Claude
+  skips fake clients and work that breaks the rules. These are instructions to Claude, not a
+  filter, so still read each draft before you send it.
+- The prompt, profile and samples can each have up to 20,000 characters. Longer text is
+  refused, not cut off.
 - Copy the **Bidder token** for step 4.
 
 ## 3. Monitor (the clean Chrome on the VPS, no Workana account)
@@ -123,10 +136,25 @@ carefully. If a field is missed, send me the **Last bid form seen** list.
 - **Bid mode** on before you go out, off when you're back. It only controls whether new
   tasks are drafted - a Send you press always goes out.
 - Open the dashboard on your phone. The tab title shows how many drafts are waiting, e.g.
-  **(2) Bid desk**. Tick **Alerts** at the top to get a browser notification for each new
+  **(2) Bid desk**. Switch on **Alerts** to get a browser notification for each new
   draft (works on desktop browsers while the tab is open; on phones use the title count).
-- Click a bid to see Claude's reasons, edit the proposal, amount and days, then **Send**,
-  **Skip** or **Redraft**. Skipped tasks stay in the list (filter "skipped").
+- **Overview** shows what needs you, today's numbers, each account's status and the last 14
+  days. Until setup is finished, it also shows the next step.
+- **Bids**: pick a bid to read the client's description and Claude's reasons, edit the
+  proposal, budget and timeline, then **Send**, **Skip** or **Redraft**. New drafts also show
+  why Claude chose the price, and the steps behind the timeline. Skipped bids stay under the
+  **Skipped** tab.
+- **Clients**: each sent bid adds a client record with its project, proposal, price and
+  timeline (test bids don't). Set its stage (Contacted, Replied, In talks, Won, Finished or
+  Lost), and add notes and a follow-up date. The menu shows how many follow-ups are due.
+  Add clients from before, or from outside this system, with **Add client**.
+  - There is one record per sent bid, so a client with two projects has two. Workana's feed
+    has no client ID, and two people can share a name. Search the name to see both.
+  - Replies on Workana aren't detected, so you change the stage yourself.
+  - A client added by hand can be deleted. One from a sent bid can't; set it to Lost or Finished.
+- **Tasks** lists the latest 100 tasks, even those that came in while bid mode was off.
+  **Draft with Claude** drafts one for the chosen account; it still waits for your Send.
+- **Setup** shows how to connect the monitor and the bidders, and whether they are connected.
 - Bids go out one at a time per account, at least **60 s** apart (per-account setting), in
   the order you approved them.
 - A **failed** or **blocked** bid can be sent again from its row.
@@ -169,7 +197,7 @@ carefully. If a field is missed, send me the **Last bid form seen** list.
   of the month.
 - Dashboard refreshes only download what changed, so they stay small.
 - Claude: one call per task per account in bid mode (model `claude-opus-5-5`, effort
-  `medium`). The account profile is prompt-cached, so repeat calls are cheaper. Change the
+  `medium`). The account's prompt, profile and samples can be cached, so repeat calls are cheaper. Change the
   model with the `CLAUDE_MODEL` variable. Tasks that arrive while bid mode is off cost nothing.
 
 ## Optional settings (environment variables)

@@ -5,6 +5,9 @@
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import { CAN_SEND, CAN_SKIP, CAN_REDRAFT } from './pipeline.js';
+import { normalizeAnalysis } from './claude.js';
+import { cleanClient, isDate, STAGES } from './clients.js';
+import { MAX_TEXT } from './db.js';
 
 const MAX_BODY = 2 * 1024 * 1024;
 
@@ -52,15 +55,28 @@ async function readJson(req) {
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o?.[k] !== undefined).map(k => [k, o[k]]));
 
+/** Refuse text that is too long, instead of cutting it off without saying so. */
+function checkLength(label, text, max) {
+  const n = String(text ?? '').length;
+  if (n > max) throw httpError(400, `${label} is ${n.toLocaleString('en-US')} characters; the limit is ${max.toLocaleString('en-US')}`);
+}
+const MAX_POST = 12_000;   // as much of a description as Claude is given
+
+/** The viewer's date, for follow-ups. */
+function todayOf(url) {
+  const d = url.searchParams.get('today');
+  return isDate(d) ? d : new Date().toISOString().slice(0, 10);
+}
+
 const ONLINE_MS = 90_000;
 
 const bidSummary = b => ({
   id: b.id, slug: b.slug, account_id: b.account_id, status: b.status, detail: b.detail,
   proposal: b.proposal, amount: b.amount, days: b.days, analysis: b.analysis,
   approved_by: b.approved_by, created_at: b.created_at, updated_at: b.updated_at, finished_at: b.finished_at,
-  task: { title: b.task.title, url: b.task.url, budget: b.task.budget, isHourly: b.task.isHourly,
+  task: { title: b.task.title, client: b.task.client, url: b.task.url, budget: b.task.budget, isHourly: b.task.isHourly,
     countryName: b.task.countryName, countryCode: b.task.countryCode, clientRating: b.task.clientRating,
-    paymentVerified: b.task.paymentVerified, totalBids: b.task.totalBids },
+    paymentVerified: b.task.paymentVerified, totalBids: b.task.totalBids, skills: b.task.skills },
 });
 
 /** Where the request is going. Vercel's rewrite passes the original path as ?__path=. */
@@ -82,6 +98,8 @@ export function createHandler({ db, pipeline, log = console }) {
     if (p === '/api/tasks' && req.method === 'POST') {
       if (!same(bearer(req), config.monitorToken)) return send(res, 401, { error: 'bad monitor token' });
       const body = await readJson(req);
+      // Also set by the monitor's "Save & test", so the dashboard can show it is connected.
+      await db.setMeta('monitor_seen_at', Date.now());
       return send(res, 200, { ok: true, ...(await pipeline.intake(body.tasks ?? body)) });
     }
 
@@ -123,8 +141,9 @@ export function createHandler({ db, pipeline, log = console }) {
       // so a refresh is a few hundred bytes instead of every proposal again.
       const v = await db.versions();
       const live = await db.accountsLive();
+      const statsVersion = `${v.tasks}|${v.bids}|${dayStart}`;
       const body = JSON.stringify({
-        versions: v,
+        versions: { ...v, stats: statsVersion },
         // Full accounts (with the token - only the admin can read this) only when one changed.
         accounts: url.searchParams.get('av') === v.accounts ? undefined : await db.accounts(),
         live: await Promise.all(live.map(async a => ({
@@ -132,9 +151,16 @@ export function createHandler({ db, pipeline, log = console }) {
           sent_today: await db.sentSince(a.id, dayStart),
         }))),
         bids: url.searchParams.get('bv') === v.bids ? undefined : (await db.recentBids(150)).map(bidSummary),
+        tasks: url.searchParams.get('tv') === v.tasks ? undefined
+          : (await db.recentTasks(100)).map(t => ({ ...t.data, received_at: t.received_at, bid_accounts: t.bid_accounts })),
+        stats: url.searchParams.get('sv') === statsVersion ? undefined : await db.dailyStats(dayStart),
         counts: await db.counts(),
+        clients: await db.clientCounts({ today: todayOf(url) }),
         claude: { configured: !!config.anthropicKey, model: config.model },
-        monitor: { last_intake_at: Number(await db.getMeta('last_intake_at')) || null },
+        monitor: {
+          last_intake_at: Number(await db.getMeta('last_intake_at')) || null,
+          seen_at: Number(await db.getMeta('monitor_seen_at')) || null,
+        },
         rules: { canSend: CAN_SEND, canSkip: CAN_SKIP, canRedraft: CAN_REDRAFT },
       });
       // The dashboard refreshes every few seconds; unchanged state costs a 304, not the whole list.
@@ -150,13 +176,75 @@ export function createHandler({ db, pipeline, log = console }) {
     let m;
     if ((m = p.match(/^\/api\/accounts\/([\w-]+)$/))) {
       if (!(await db.account(m[1]))) return send(res, 404, { error: 'no such account' });
-      if (req.method === 'PATCH') return send(res, 200, { account: await db.updateAccount(m[1], await readJson(req)) });
+      if (req.method === 'PATCH') {
+        const body = await readJson(req);
+        for (const [k, label] of [['profile', 'The profile'], ['samples', 'The sample proposals text'], ['prompt', 'The prompt']]) {
+          checkLength(label, body[k], MAX_TEXT);
+        }
+        return send(res, 200, { account: await db.updateAccount(m[1], body) });
+      }
       if (req.method === 'DELETE') { await db.deleteAccount(m[1]); return send(res, 200, { ok: true }); }
     }
     if ((m = p.match(/^\/api\/accounts\/([\w-]+)\/token$/)) && req.method === 'POST') {
       if (!(await db.account(m[1]))) return send(res, 404, { error: 'no such account' });
       return send(res, 200, { account: await db.rotateToken(m[1]) });
     }
+    if ((m = p.match(/^\/api\/tasks\/([\w-]+)$/)) && req.method === 'GET') {
+      const task = await db.task(m[1]);
+      return task ? send(res, 200, { task }) : send(res, 404, { error: 'no such task' });
+    }
+    if ((m = p.match(/^\/api\/tasks\/([\w-]+)\/draft$/)) && req.method === 'POST') {
+      const r = await pipeline.draftTask(m[1], String((await readJson(req)).account_id || ''));
+      return r.error ? send(res, 409, { error: r.error }) : send(res, 200, { bid: bidSummary(await db.bid(r.id)) });
+    }
+
+    // --- prompt: try it, then keep the result as a draft ---
+    if (p === '/api/prompt/try' && req.method === 'POST') {
+      const body = await readJson(req);
+      const prompt = String(body.prompt ?? ''), post = String(body.post ?? '').trim();
+      checkLength('The prompt', prompt, MAX_TEXT);
+      checkLength("The client's post", post, MAX_POST);
+      const r = await pipeline.tryPrompt({ accountId: String(body.account_id || ''), slug: String(body.slug || ''), prompt, post });
+      return r.error ? send(res, 409, { error: r.error }) : send(res, 200, r);
+    }
+    if (p === '/api/prompt/use' && req.method === 'POST') {
+      const body = await readJson(req);
+      const r = await pipeline.useResult({
+        accountId: String(body.account_id || ''), slug: String(body.slug || ''), result: normalizeAnalysis(body.result ?? {}),
+      });
+      return r.error ? send(res, 409, { error: r.error }) : send(res, 200, { bid: bidSummary(r.bid) });
+    }
+
+    // --- clients ---
+    if (p === '/api/clients' && req.method === 'GET') {
+      const get = k => url.searchParams.get(k) || '';
+      const stage = get('stage');
+      const f = { q: get('q').trim().slice(0, 200), account: get('account'), today: todayOf(url) };
+      const limit = Math.min(1000, Math.max(1, Math.round(Number(get('limit')) || 100)));
+      return send(res, 200, {
+        rows: await db.listClients({ ...f, stage: stage === 'due' || STAGES.includes(stage) ? stage : '', limit }),
+        counts: await db.clientCounts(f),
+      });
+    }
+    if (p === '/api/clients' && req.method === 'POST') {
+      const r = cleanClient(await readJson(req), { creating: true });
+      return r.error ? send(res, 400, { error: r.error }) : send(res, 200, { client: await db.createClient(r.patch) });
+    }
+    if ((m = p.match(/^\/api\/clients\/(\d{1,9})$/))) {
+      const id = Number(m[1]);
+      const client = await db.client(id);
+      if (!client) return send(res, 404, { error: 'no such client' });
+      if (req.method === 'GET') return send(res, 200, { client });
+      if (req.method === 'PATCH') {
+        const r = cleanClient(await readJson(req));
+        return r.error ? send(res, 400, { error: r.error }) : send(res, 200, { client: await db.updateClient(id, r.patch) });
+      }
+      if (req.method === 'DELETE') {
+        return (await db.deleteClient(id)) ? send(res, 200, { ok: true })
+          : send(res, 409, { error: 'This client comes from a sent bid, so it stays. Set its stage to Lost or Finished instead.' });
+      }
+    }
+
     if ((m = p.match(/^\/api\/bids\/(\d+)\/(approve|skip|redraft)$/)) && req.method === 'POST') {
       const id = Number(m[1]);
       const body = await readJson(req);

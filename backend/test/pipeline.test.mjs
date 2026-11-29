@@ -10,7 +10,8 @@ const { localAdapter } = await import('../src/sql-local.js');
 const { createDb, DRAFT_STALE_MS } = await import('../src/db.js');
 const { createPipeline, normalizeTask } = await import('../src/pipeline.js');
 const { createHandler } = await import('../src/app.js');
-const { normalizeAnalysis } = await import('../src/claude.js');
+const { normalizeAnalysis, accountBlock, taskBlock } = await import('../src/claude.js');
+const { cleanClient, isDate } = await import('../src/clients.js');
 
 const cfg = { draftConcurrency: 2, sendTimeoutMs: 300_000, maxTaskAgeHours: 24 };
 const quiet = { info() {}, warn() {}, error() {} };
@@ -244,4 +245,242 @@ test('HTTP: tokens, Vercel rewrite path, poll, result, ETag', async () => {
   } finally {
     server.close();
   }
+});
+
+test('dashboard data: task list, daily stats and drafting a task by hand', async () => {
+  const { sql, db, pipeline, settle, acc } = await setup();
+  const a = await acc();   // bid mode off
+  await pipeline.intake([JOB('today-one'), JOB('today-two'), JOB('old-one')]);
+  const DAY = 86_400_000, midnight = new Date().setHours(0, 0, 0, 0);
+  await sql.query('UPDATE tasks SET received_at = $1 WHERE slug = $2', [midnight - 2 * DAY + 5, 'old-one']);
+
+  const before = (await db.versions()).tasks;
+  const list = await db.recentTasks();
+  assert.equal(list.length, 3);
+  assert.equal(list[0].data.description, undefined, 'the list leaves the description out');
+  assert.deepEqual(list[0].bid_accounts, []);
+
+  assert.ok((await pipeline.draftTask('nope', a.id)).error);
+  assert.ok((await pipeline.draftTask('today-one', 'nope')).error);
+  const { id } = await pipeline.draftTask('today-one', a.id);
+  await settle();
+  assert.equal((await db.bid(id)).status, 'review', 'drafted, and still waits for a person');
+  assert.match((await pipeline.draftTask('today-one', a.id)).error, /already/);
+  assert.notEqual((await db.versions()).tasks, before, 'a new bid changes the task list version');
+  assert.deepEqual((await db.recentTasks()).find(x => x.slug === 'today-one').bid_accounts, [a.id]);
+
+  await db.updateBid(id, { status: 'sent', finished_at: midnight + 1 });
+  const stats = await db.dailyStats(midnight);
+  assert.equal(stats.length, 14);
+  assert.deepEqual(stats[13], { day: midnight, tasks: 2, sent: 1 });
+  assert.equal(stats[11].tasks, 1);
+  assert.equal(stats.reduce((n, d) => n + d.tasks, 0), 3);
+  assert.deepEqual(await db.counts(), { sent: 1 });
+
+  // An old draft that still waits for a person stays on the list; an old finished bid drops off.
+  const second = await pipeline.draftTask('today-two', a.id);
+  await settle();
+  const third = await pipeline.draftTask('old-one', a.id);
+  await settle();
+  await db.updateBid(third.id, { status: 'skipped' });
+  assert.deepEqual((await db.recentBids(1)).map(b => b.id), [third.id, second.id]);
+});
+
+test("the account's prompt reaches Claude; a pasted post has no made-up client details", () => {
+  const block = accountBlock({ name: 'Me', profile: '', samples: '', prompt: 'Always offer 3 steps' });
+  assert.match(block, /own prompt\n\nAlways offer 3 steps$/);
+  assert.doesNotMatch(block, /be conservative/, 'a prompt alone is enough');
+  assert.match(accountBlock({ name: 'Me' }), /be conservative/);
+  const pasted = taskBlock({ pasted: true, description: 'Need a shop, USD 500' });
+  assert.match(pasted, /Need a shop, USD 500/);
+  assert.doesNotMatch(pasted, /undefined|payment verified/);
+  assert.match(taskBlock(normalizeTask(JOB('real-task'))), /payment verified: yes/);
+});
+
+test('budget reason and timeline are cleaned; older drafts without them still work', () => {
+  const a = normalizeAnalysis({ price_reason: ' 12 h x 25 ', timeline: [{ step: 'Build', days: 3 }, { step: '', days: 1 }, null, { step: 'Test', days: 'x' }] });
+  assert.equal(a.price_reason, '12 h x 25');
+  assert.deepEqual(a.timeline, [{ step: 'Build', days: 3 }, { step: 'Test', days: 0 }]);
+  assert.deepEqual(normalizeAnalysis({}).timeline, []);
+});
+
+test('a prompt can be tried without saving, then its result used as the draft', async () => {
+  const seen = [];
+  let verdict = 'bid';
+  const { db, pipeline, settle, acc } = await setup({
+    analyze: async (task, account) => {
+      seen.push([task, account.prompt]);
+      if (account.prompt === 'boom') throw new Error('overloaded');
+      return normalizeAnalysis({ verdict, client_risk: 'low', proposal: `By ${account.prompt}`, amount: 400, delivery_days: 5 });
+    },
+  });
+  const a = await acc({ prompt: 'saved prompt' });
+  await pipeline.intake([JOB('try-me')]);
+
+  const tried = await pipeline.tryPrompt({ accountId: a.id, slug: 'try-me', prompt: 'new prompt' });
+  assert.equal(tried.result.proposal, 'By new prompt');
+  assert.equal((await db.recentBids()).length, 0, 'trying creates no bid');
+  assert.equal((await db.account(a.id)).prompt, 'saved prompt', 'trying does not save the prompt');
+  await pipeline.tryPrompt({ accountId: a.id, post: 'Pasted post', prompt: 'p' });
+  assert.deepEqual(seen.at(-1)[0], { pasted: true, description: 'Pasted post' });
+  assert.match((await pipeline.tryPrompt({ accountId: a.id, slug: 'try-me', prompt: 'boom' })).error, /overloaded/);
+  assert.ok((await pipeline.tryPrompt({ accountId: a.id, slug: 'missing' })).error);
+  assert.ok((await pipeline.tryPrompt({ accountId: 'missing', slug: 'try-me' })).error);
+
+  const { bid } = await pipeline.useResult({ accountId: a.id, slug: 'try-me', result: tried.result });
+  assert.equal(bid.status, 'review', 'still waits for Send');
+  assert.deepEqual([bid.proposal, bid.amount, bid.days], ['By new prompt', 400, 5]);
+  assert.equal((await pipeline.claim(a.id)).bid, null, 'nothing goes to the browser without Send');
+  const again = await pipeline.useResult({ accountId: a.id, slug: 'try-me', result: { ...tried.result, proposal: 'Better' } });
+  assert.deepEqual([again.bid.id, again.bid.proposal], [bid.id, 'Better'], 'replaces the waiting draft');
+  assert.ok((await pipeline.useResult({ accountId: a.id, slug: 'try-me', result: normalizeAnalysis({ verdict: 'skip', proposal: 'x' }) })).error);
+
+  // Real drafts use the saved prompt.
+  await pipeline.redraft(bid.id);
+  await settle();
+  assert.equal((await db.bid(bid.id)).proposal, 'By saved prompt');
+
+  await pipeline.approve(bid.id);
+  assert.match((await pipeline.useResult({ accountId: a.id, slug: 'try-me', result: tried.result })).error, /no longer be replaced/);
+  assert.equal((await db.bid(bid.id)).status, 'approved', 'an approved bid is never changed');
+});
+
+test('clients: a sent bid adds one, a test does not; search, stages and follow-ups', async () => {
+  const { sql, db, pipeline, settle, acc } = await setup();
+  const a = await acc({ bid_mode: true });
+  await pipeline.intake([JOB('sent-one'), JOB('test-one', { client: 'Bruno' })]);
+  await settle();
+  const today = '2026-11-29';
+  for (const [slug, status] of [['sent-one', 'sent'], ['test-one', 'filled']]) {
+    const { id } = await db.bidFor(slug, a.id);
+    await pipeline.approve(id);
+    await sql.query('UPDATE accounts SET last_claim_at = 0');
+    assert.equal((await pipeline.claim(a.id)).bid.id, id);
+    assert.ok((await pipeline.report(a.id, { id, status })).bid);
+  }
+  let rows = await db.listClients({ today });
+  assert.equal(rows.length, 1, 'only the bid that was really sent');
+  const full = await db.client(rows[0].id);
+  assert.deepEqual([full.name, full.country, full.stage, full.price, full.days, full.proposal],
+    ['Ana', 'Argentina', 'contacted', 300, 7, 'Hola Ana, ...']);
+
+  // Syncing again neither duplicates it nor overwrites your changes.
+  await db.updateClient(full.id, { stage: 'talking', notes: 'Wants a logo too', follow_up: today });
+  await db.syncClients();
+  assert.equal((await db.clientCounts({ today })).all, 1);
+  assert.equal((await db.client(full.id)).stage, 'talking');
+  // Bids sent before this feature existed are added too.
+  await sql.query('DELETE FROM clients');
+  await db.syncClients();
+  rows = await db.listClients({ today });
+  assert.equal(rows.length, 1);
+  assert.equal(await db.deleteClient(rows[0].id), false, 'a sent bid keeps its client');
+
+  const v = (await db.versions()).clients;
+  const manual = await db.createClient({ name: "O'Neil 100%", notes: 'Logo work', follow_up: '2026-11-28', contacted_at: 1000 });
+  assert.notEqual((await db.versions()).clients, v);
+  const later = await db.createClient({ name: 'Later', follow_up: '2026-11-30' });
+  assert.deepEqual((await db.listClients({ today, stage: 'due' })).map(c => c.id), [manual.id]);
+  assert.deepEqual((await db.listClients({ today, q: 'LOGO' })).map(c => c.id), [manual.id], 'search covers notes');
+  assert.equal((await db.listClients({ today, q: "o'neil 100%" })).length, 1);
+  assert.equal((await db.listClients({ today, q: '%' })).length, 1, '% is searched as plain text');
+  assert.equal((await db.listClients({ today, account: a.id })).length, 1);
+  assert.equal((await db.listClients({ today, limit: 1 })).length, 1);
+  assert.equal((await db.listClients({ today })).at(-1).id, manual.id, 'newest contact first');
+  await db.updateClient(manual.id, { stage: 'lost' });
+  assert.deepEqual(await db.clientCounts({ today }), { all: 3, due: 0, contacted: 2, lost: 1 });
+  assert.equal(await db.deleteClient(later.id), true);
+});
+
+test('client input is checked', () => {
+  assert.equal(isDate('2026-02-30'), false);
+  assert.equal(isDate('2028-02-29'), true);
+  assert.ok(cleanClient({}, { creating: true }).error);
+  for (const bad of [{ url: 'javascript:alert(1)' }, { url: 'nope' }, { stage: 'x' }, { price: -1 }, { days: 0 },
+    { follow_up: 'soon' }, { contacted_at: 'x' }, { notes: 'x'.repeat(10_001) }]) {
+    assert.ok(cleanClient(bad).error, JSON.stringify(bad).slice(0, 60));
+  }
+  assert.deepEqual(cleanClient({ name: ' Ana ', price: '', days: '3', follow_up: null, id: 9, bid_id: 5, url: 'https://x.com/a' }).patch,
+    { name: 'Ana', url: 'https://x.com/a', price: null, days: 3, follow_up: '' });
+});
+
+test('HTTP: prompt and clients are for the admin only, and long text is refused', async () => {
+  const { db, pipeline, acc } = await setup();
+  const a = await acc();
+  await pipeline.intake([JOB('http-try')]);
+  const server = http.createServer(createHandler({ db, pipeline, log: quiet }));
+  await new Promise(r => server.listen(0, r));
+  const admin = process.env.ADMIN_TOKEN;
+  const call = async (p, method = 'GET', body, token = admin) => {
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/api?__path=${p}`,
+      { method, body: body && JSON.stringify(body), headers: { Authorization: `Bearer ${token}` } });
+    return { status: r.status, ...(await r.json()) };
+  };
+  try {
+    for (const token of [a.token, process.env.MONITOR_TOKEN]) {
+      assert.equal((await call('clients', 'GET', undefined, token)).status, 401);
+      assert.equal((await call('prompt/try', 'POST', {}, token)).status, 401);
+      assert.equal((await call('prompt/use', 'POST', {}, token)).status, 401);
+    }
+    const long = await call('accounts/me', 'PATCH', { prompt: 'x'.repeat(20_001) });
+    assert.equal(long.status, 400);
+    assert.match(long.error, /20,001/);
+    assert.equal((await db.account('me')).prompt, '');
+    assert.equal((await call('accounts/me', 'PATCH', { prompt: 'Short and friendly' })).account.prompt, 'Short and friendly');
+
+    const tried = await call('prompt/try', 'POST', { account_id: 'me', slug: 'http-try', prompt: 'x' });
+    assert.equal(tried.result.amount, 300);
+    assert.equal((await call('prompt/try', 'POST', { account_id: 'me', post: 'x'.repeat(12_001) })).status, 400);
+    assert.equal((await call('prompt/use', 'POST', { account_id: 'me', slug: 'http-try', result: tried.result })).bid.status, 'review');
+    assert.equal((await call('prompt/use', 'POST', { account_id: 'me', slug: 'http-try' })).status, 409);
+
+    assert.equal((await call('clients', 'POST', { notes: 'no name' })).status, 400);
+    const { client } = await call('clients', 'POST', { name: 'Carla', follow_up: '2026-11-01' });
+    assert.equal((await call(`clients/${client.id}`, 'PATCH', { stage: 'won', price: 900 })).client.price, 900);
+    const list = await call('clients&stage=due&today=2026-11-29');
+    assert.deepEqual([list.rows.length, list.rows[0].notes, list.counts.due], [1, undefined, 1]);
+    assert.equal((await call('state&today=2026-10-01')).clients.due, 0, "due dates follow the viewer's date");
+    assert.equal((await call(`clients/${client.id}`, 'DELETE')).status, 200);
+    assert.equal((await call(`clients/${client.id}`)).status, 404);
+  } finally { server.close(); }
+});
+
+test('dashboard HTTP: task details, manual draft and monitor check', async () => {
+  const { db, pipeline, settle, acc } = await setup();
+  const a = await acc();
+  const server = http.createServer(createHandler({ db, pipeline, log: quiet }));
+  await new Promise(r => server.listen(0, r));
+  const call = (p, token, opt = {}) => fetch(`http://127.0.0.1:${server.address().port}${p}`,
+    { ...opt, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });
+  const admin = process.env.ADMIN_TOKEN, monitor = process.env.MONITOR_TOKEN;
+  try {
+    let s = await (await call('/api/state', admin)).json();
+    assert.equal(s.monitor.seen_at, null);
+    await call('/api/tasks', monitor, { method: 'POST', body: '{"tasks":[]}' });
+    s = await (await call('/api/state', admin)).json();
+    assert.ok(s.monitor.seen_at > 0, 'an empty test request marks the monitor as connected');
+    assert.equal(s.monitor.last_intake_at, null);
+
+    await call('/api/tasks', monitor, { method: 'POST', body: JSON.stringify({ tasks: [JOB('web-task')] }) });
+    for (const token of [monitor, a.token]) {
+      assert.equal((await call('/api/tasks/web-task', token)).status, 401);
+      assert.equal((await call('/api/tasks/web-task/draft', token, { method: 'POST', body: '{}' })).status, 401);
+    }
+    const full = await (await call('/api?__path=tasks/web-task', admin)).json();
+    assert.equal(full.task.description, 'Need a WordPress site');
+    assert.equal((await call('/api/tasks/missing', admin)).status, 404);
+
+    const body = JSON.stringify({ account_id: a.id });
+    assert.equal((await call('/api?__path=tasks/web-task/draft', admin, { method: 'POST', body })).status, 200);
+    assert.equal((await call('/api/tasks/web-task/draft', admin, { method: 'POST', body })).status, 409);
+    await settle();
+
+    s = await (await call('/api/state?day=' + new Date().setHours(0, 0, 0, 0), admin)).json();
+    assert.equal(s.tasks[0].slug, 'web-task');
+    assert.equal(s.stats.at(-1).tasks, 1);
+    const q = new URLSearchParams({ day: new Date().setHours(0, 0, 0, 0), tv: s.versions.tasks, sv: s.versions.stats });
+    const light = await (await call('/api/state?' + q, admin)).json();
+    assert.equal(light.tasks, undefined);
+    assert.equal(light.stats, undefined);
+  } finally { server.close(); }
 });

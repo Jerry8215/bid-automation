@@ -62,6 +62,47 @@ export function createPipeline({ db, analyze, config, defer = p => p, log = cons
     return { added, queued };
   }
 
+  /** Draft one task for one account because a person asked (works with bid mode off). */
+  async function draftTask(slug, accountId) {
+    if (!(await db.task(slug))) return { error: 'No such task' };
+    if (!(await db.account(accountId))) return { error: 'No such account' };
+    const id = await db.createBid(slug, accountId);
+    if (!id) return { error: 'This account already has a bid for this task' };
+    kick();
+    return { id };
+  }
+
+  /**
+   * Run a prompt on one task, or on a post the person pasted, and return the result.
+   * Nothing is saved, so a prompt can be tried before it is used for real drafts.
+   */
+  async function tryPrompt({ accountId, prompt = '', slug, post }) {
+    const account = await db.account(accountId);
+    if (!account) return { error: 'No such account' };
+    const task = post ? { pasted: true, description: post } : await db.task(slug);
+    if (!task) return { error: 'No such task' };
+    try {
+      return { result: await analyze(task, { ...account, prompt }) };
+    } catch (e) {
+      log.error('[try]', e.message);
+      return { error: `Claude could not write this: ${String(e.message).slice(0, 300)}` };
+    }
+  }
+
+  /** Keep a tried result as this account's draft. It still waits in review for Send. */
+  async function useResult({ accountId, slug, result }) {
+    if (!(await db.task(slug))) return { error: 'No such task' };
+    if (!(await db.account(accountId))) return { error: 'No such account' };
+    if (result.verdict === 'skip' || !result.proposal) return { error: 'There is no proposal to use' };
+    const created = await db.createBid(slug, accountId, 'review');
+    const id = created ?? (await db.bidFor(slug, accountId)).id;
+    const bid = await db.transition(id, ['review', 'skipped', 'error'], {
+      status: 'review', analysis: result, proposal: result.proposal, amount: result.amount,
+      days: result.delivery_days || 1, detail: null, approved_by: null,
+    });
+    return bid ? { bid } : { error: 'This account already has a bid for this task that can no longer be replaced' };
+  }
+
   // ---------- drafting ----------
 
   let draining = null;
@@ -166,8 +207,10 @@ export function createPipeline({ db, analyze, config, defer = p => p, log = cons
     const bid = await db.transition(cur.id, ['sending'], { status, detail: String(text).slice(0, 1000) || null, finished_at: Date.now() });
     if (!bid) return { error: `Not in progress (${cur.status})` };
     if (list.length) await db.setLastFields(accountId, list.slice(0, 40));
+    // The bid is already sent, so a problem here must not fail the report. The next sync adds the record.
+    if (status === 'sent') await db.syncClients().catch(e => log.error('[clients]', e.message));
     return { bid };
   }
 
-  return { intake, drain, kick, kickIfWaiting, redraft, approve, skip, claim, report, isDraining: () => !!draining };
+  return { intake, draftTask, tryPrompt, useResult, drain, kick, kickIfWaiting, redraft, approve, skip, claim, report, isDraining: () => !!draining };
 }
