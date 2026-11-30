@@ -1,9 +1,9 @@
 {
-  "name": "workana-bid-backend",
-  "version": "2.0.0",
+  "name": "workana-task-desk",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
-  "description": "Receives new Workana tasks, drafts proposals with Claude, shows them on a dashboard for approval, and hands approved bids to the bidder extension. Runs on Vercel with Neon Postgres.",
+  "description": "Dashboard for new Workana tasks and the clients you talk to. Runs on Vercel with Postgres.",
   "engines": {
     "node": "24.x"
   },
@@ -12,8 +12,6 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.14.0",
-    "@vercel/functions": "^3.12.0",
     "pg": "^8.23.1"
   },
   "devDependencies": {

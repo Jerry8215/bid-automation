@@ -1,4 +1,4 @@
-/** Client stages. A sent bid starts as `contacted`; a person moves it on from there. */
+/** Client stages. A new client starts as `contacted`; a person moves it on from there. */
 export const STAGES = ['contacted', 'replied', 'talking', 'won', 'done', 'lost'];
 
 /** Text fields: [name in messages, longest length]. */

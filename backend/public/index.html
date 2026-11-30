@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Bid desk</title>
+  <title>Task desk</title>
   <meta name="theme-color" content="#187a41">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <script src="theme.js"></script>
@@ -12,11 +12,10 @@
 <body>
   <svg class="sprite" aria-hidden="true">
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></symbol>
-    <symbol id="i-bids" viewBox="0 0 24 24"><path d="M4 13l2.5-8h11L20 13v6H4zM4 13h5l1 2h4l1-2h5"/></symbol>
     <symbol id="i-tasks" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-3.5 3-6 6.500-6s6.500 2.500 6.500 6M16 4.500a3.500 3.500 0 0 1 0 6.500M18 14.500c2 .8 3.500 2.800 3.500 5.500"/></symbol>
     <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-7l-5 4v-4H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM8 9h8M8 12h5"/></symbol>
-    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-4L16 5l3 3L8 19zM13.500 7.500l3 3M13 20h7"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7zM10 20.500h4"/></symbol>
     <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
@@ -27,8 +26,8 @@
 
   <div id="login" class="login" hidden>
     <form id="login-form" class="card">
-      <span class="logo" aria-hidden="true">B</span>
-      <h1>Bid desk</h1>
+      <span class="logo" aria-hidden="true">T</span>
+      <h1>Task desk</h1>
       <p class="muted">Sign in with the ADMIN_TOKEN from your Vercel settings.</p>
       <label for="admin-token">Admin token</label>
       <input id="admin-token" type="password" autocomplete="current-password" required>
@@ -39,19 +38,18 @@
 
   <div id="app" class="app" hidden>
     <aside class="side">
-      <div class="brand"><span class="logo" aria-hidden="true">B</span><b>Bid desk</b></div>
+      <div class="brand"><span class="logo" aria-hidden="true">T</span><b>Task desk</b></div>
       <nav id="nav" aria-label="Main">
         <a href="#overview"><svg class="i"><use href="#i-home"/></svg><span>Overview</span></a>
-        <a href="#bids"><svg class="i"><use href="#i-bids"/></svg><span>Bids</span><em id="nav-review" class="count" hidden></em></a>
+        <a href="#tasks"><svg class="i"><use href="#i-tasks"/></svg><span>Tasks</span><em id="nav-new" class="count" hidden></em></a>
+        <a href="#signins"><svg class="i"><use href="#i-bell"/></svg><span>Sign-ins</span><em id="nav-signins" class="count" hidden></em></a>
         <a href="#clients"><svg class="i"><use href="#i-chat"/></svg><span>Clients</span><em id="nav-due" class="count" hidden></em></a>
-        <a href="#tasks"><svg class="i"><use href="#i-tasks"/></svg><span>Tasks</span></a>
-        <a href="#prompt"><svg class="i"><use href="#i-pen"/></svg><span>Prompt</span></a>
         <a href="#accounts"><svg class="i"><use href="#i-users"/></svg><span>Accounts</span></a>
         <a href="#setup"><svg class="i"><use href="#i-plug"/></svg><span>Setup</span></a>
       </nav>
       <div id="health" class="health"></div>
       <div class="side-foot">
-        <label class="switch" title="Show a browser notification when a new draft is ready">
+        <label class="switch" title="Windows alerts for client sign-ins, new tasks, and Client Watcher stopping">
           <input type="checkbox" id="notify"><span>Alerts</span>
         </label>
         <button class="icon-btn" id="theme" type="button" aria-label="Switch light / dark" title="Switch light / dark"><svg class="i"><use href="#i-theme"/></svg></button>
@@ -61,39 +59,33 @@
 
     <main id="main">
       <p id="offline" class="banner" role="status" hidden></p>
-      <div id="credit" role="status"></div>
 
       <section id="v-overview" class="view" hidden>
         <header class="head"><div><h1>Overview</h1><p id="today" class="muted"></p></div></header>
         <div id="checklist"></div>
         <div id="tiles" class="tiles"></div>
-        <div class="cols">
-          <div id="attention" class="card"></div>
-          <div id="acc-quick" class="card"></div>
+        <div class="charts">
+          <div id="recent" class="card"></div>
+          <div id="latest" class="card"></div>
         </div>
         <div id="pipeline" class="card"></div>
         <div id="charts" class="charts"></div>
       </section>
 
-      <section id="v-bids" class="view" hidden>
+      <section id="v-signins" class="view" hidden>
         <header class="head">
-          <div><h1>Bids</h1><p class="muted">Nothing is sent until you press Send.</p></div>
+          <div><h1>Sign-ins</h1><p class="muted">Which clients are online, and when they signed in. Reported by Client Watcher.</p></div>
           <div class="filters">
-            <button id="b-retry" class="btn" type="button" hidden></button>
-            <input id="b-search" type="search" placeholder="Search tasks" aria-label="Search bids">
-            <select id="b-account" aria-label="Account"></select>
+            <input id="s-search" type="search" placeholder="Search client, project, account" aria-label="Search sign-ins">
           </div>
         </header>
-        <div id="b-tabs" class="tabs" role="group" aria-label="Filter bids"></div>
-        <div class="split" id="split">
-          <div id="b-list" class="list card"></div>
-          <div id="b-detail" class="detail card"></div>
-        </div>
+        <div id="s-watchers" class="watchers"></div>
+        <div id="s-list" class="task-list"></div>
       </section>
 
       <section id="v-clients" class="view" hidden>
         <header class="head">
-          <div><h1>Clients</h1><p class="muted">Every client you sent a bid to is added here. You can add others yourself.</p></div>
+          <div><h1>Clients</h1><p class="muted">Everyone you talk to, with notes, stages and follow-up dates.</p></div>
           <div class="filters">
             <input id="c-search" type="search" placeholder="Search name, project, notes" aria-label="Search clients">
             <select id="c-account" aria-label="Account"></select>
@@ -109,52 +101,17 @@
 
       <section id="v-tasks" class="view" hidden>
         <header class="head">
-          <div><h1>Tasks</h1><p class="muted">The latest 100 tasks from your monitor. Draft any of them, even with bid mode off.</p></div>
+          <div><h1>Tasks</h1><p class="muted">The latest 100 tasks from your monitor.</p></div>
           <div class="filters">
-            <input id="t-search" type="search" placeholder="Search title, skill, country" aria-label="Search tasks">
-            <select id="t-account" aria-label="Draft for account"></select>
+            <input id="t-search" type="search" placeholder="Search title, client, skill, country" aria-label="Search tasks">
           </div>
         </header>
         <div id="t-list" class="task-list"></div>
       </section>
 
-      <section id="v-prompt" class="view" hidden>
-        <header class="head">
-          <div><h1>Prompt</h1><p class="muted">Write it once for each account. Claude follows it for every new draft.</p></div>
-          <div class="filters"><select id="p-account" aria-label="Prompt for account"></select></div>
-        </header>
-        <div id="p-none" class="card empty" hidden>
-          <h3>No accounts yet</h3>
-          <p>Each account has its own prompt, so add an account first.</p>
-          <a class="btn primary" href="#accounts">Add account</a>
-        </div>
-        <div id="p-body" class="cols even">
-          <form id="p-form" class="card stack">
-            <label for="p-text" class="lab">Your prompt<small id="p-count"></small></label>
-            <textarea id="p-text" rows="20" aria-describedby="p-rules" placeholder="Who you are, which tasks to take, how to write, and how to set the price and timeline."></textarea>
-            <p id="p-rules" class="muted">Some rules always apply: no contact details, no invented experience, and Claude skips fake clients and work that breaks the rules.</p>
-            <div class="acc-foot">
-              <button id="p-example" type="button" class="btn ghost">Insert example</button>
-              <span id="p-saved" class="saved muted" role="status"></span>
-              <button class="btn primary" type="submit">Save prompt</button>
-            </div>
-          </form>
-          <div class="card stack">
-            <div><h2>Try it</h2><p class="muted">Uses the prompt as it is now, even before you save it. Nothing is sent. Each try uses your Claude API credit.</p></div>
-            <label>Try it on<select id="p-task"></select></label>
-            <label id="p-post-label">Client's post
-              <textarea id="p-post" rows="7" placeholder="Paste the full post here, with its budget"></textarea>
-            </label>
-            <div><button id="p-try" type="button" class="btn primary">Try prompt</button></div>
-            <p id="p-error" class="error" role="alert"></p>
-            <div id="p-result" class="stack" aria-live="polite"></div>
-          </div>
-        </div>
-      </section>
-
       <section id="v-accounts" class="view" hidden>
         <header class="head">
-          <div><h1>Accounts</h1><p class="muted">One per Workana account. Each has its own prompt, style and browser.</p></div>
+          <div><h1>Accounts</h1><p class="muted">Your Workana accounts and their Client Watcher settings. No logins or passwords are stored.</p></div>
           <form id="add-account" class="filters">
             <input id="new-name" placeholder="New account name" aria-label="New account name" required maxlength="80">
             <button class="btn primary" type="submit">Add account</button>
@@ -163,12 +120,12 @@
         <div id="accounts" class="accounts"></div>
         <div id="accounts-empty" class="card empty" hidden>
           <h3>No accounts yet</h3>
-          <p>Type a name above and press <b>Add account</b>. Then write its prompt, so Claude knows what it can bid on.</p>
+          <p>Type a name above and press <b>Add account</b>. Then you can connect its Client Watcher and link clients to it.</p>
         </div>
       </section>
 
       <section id="v-setup" class="view" hidden>
-        <header class="head"><div><h1>Setup</h1><p class="muted">How to connect your browsers, and whether they are connected.</p></div></header>
+        <header class="head"><div><h1>Setup</h1><p class="muted">How task and client alerts work, and whether your monitor is connected.</p></div></header>
         <div id="setup" class="setup"></div>
       </section>
     </main>
@@ -178,45 +135,17 @@
   <div id="tip" class="tip" hidden></div>
 
   <template id="account-tpl">
-    <form class="card account">
-      <div class="acc-head">
+    <section class="card stack">
+      <form class="account">
         <span class="avatar" aria-hidden="true"></span>
-        <div class="grow">
-          <input name="name" class="acc-name" aria-label="Account name" maxlength="80" required>
-          <p class="muted stats"></p>
-        </div>
-        <span class="online"></span>
-        <button type="button" class="btn small" data-act="prompt">Edit prompt</button>
-      </div>
-      <div class="toggles">
-        <label class="switch"><input type="checkbox" name="bid_mode"><span><b>Bid mode</b><small>Draft a proposal for every new task</small></span></label>
-        <label class="switch"><input type="checkbox" name="test_mode"><span><b>Test mode</b><small>Fill in the Workana form but don't submit</small></span></label>
-      </div>
-      <div class="two">
-        <label>Profile: skills, rates, experience (optional if your prompt covers them)
-          <textarea name="profile" rows="8" placeholder="Full-stack developer, 6 years. React, Node, Laravel, WordPress, Shopify. USD 25/h; small sites from USD 250. Spanish and English."></textarea>
-        </label>
-        <label>Sample proposals that won work (optional; Claude copies this style)
-          <textarea name="samples" rows="8" placeholder="Paste 3-5 past proposals, separated by ---"></textarea>
-        </label>
-      </div>
-      <label class="narrow">Minimum seconds between bids
-        <input name="gap_sec" type="number" min="30" max="3600" required>
-      </label>
-      <div class="token">
-        <span>Bidder token</span>
-        <code class="tok"></code>
-        <button type="button" class="btn small" data-act="show">Show</button>
-        <button type="button" class="btn small" data-act="copy">Copy</button>
-        <button type="button" class="btn small" data-act="rotate">New token</button>
-      </div>
-      <details class="fields" hidden><summary>Last bid form seen by the browser</summary><pre></pre></details>
-      <div class="acc-foot">
-        <button type="button" class="btn ghost danger" data-act="delete">Delete</button>
+        <input name="name" class="acc-name" aria-label="Account name" maxlength="80" required>
         <span class="saved muted" role="status"></span>
-        <button type="submit" class="btn primary">Save changes</button>
-      </div>
-    </form>
+        <button type="button" class="btn ghost danger" data-act="delete">Delete</button>
+        <button type="submit" class="btn">Save name</button>
+      </form>
+      <div class="watch-top stack"></div>
+      <div class="watch-form"></div>
+    </section>
   </template>
 
   <script src="app.js" type="module"></script>
